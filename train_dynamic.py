@@ -26,8 +26,8 @@ class DynamicTRPStegTrainer:
         
         # CPU/GPU optimization
         if self.device.type == 'cpu':
-            config['batch_size'] = min(config.get('batch_size', 4), 4)  # Limit for CPU
-            config['num_workers'] = min(config.get('num_workers', 2), 2)
+            config['batch_size'] = min(config.get('batch_size', 2), 2)  # Limit for CPU
+            config['num_workers'] = min(config.get('num_workers', 1), 1)  # Reduce for CPU
         
         print(f"Using device: {self.device}")
         print(f"Batch size: {config['batch_size']}")
@@ -63,7 +63,7 @@ class DynamicTRPStegTrainer:
             batch_size=config['batch_size'],
             img_size=config['img_size'],
             num_secret_images=config.get('num_secret_images', 1),
-            num_workers=config.get('num_workers', 2),
+            num_workers=config.get('num_workers', 1),
             use_synthetic=config.get('use_synthetic', True)  # Default to synthetic
         )
         

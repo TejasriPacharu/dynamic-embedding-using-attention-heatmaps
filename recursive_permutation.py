@@ -297,6 +297,70 @@ class RecursivePermutation:
             decrypted_img = torch.from_numpy(decrypted_img.transpose(2, 0, 1)).float()
             
         return decrypted_img
+    
+    def encrypt_batch(self, images: torch.Tensor) -> torch.Tensor:
+        """
+        Encrypt a batch of images using recursive permutation.
+        
+        Args:
+            images: Batch of images [B, C, H, W]
+            
+        Returns:
+            Encrypted batch of images
+        """
+        B, C, H, W = images.shape
+        encrypted_images = torch.zeros_like(images)
+        
+        for b in range(B):
+            # Convert to numpy
+            img_np = images[b].cpu().numpy().transpose(1, 2, 0)  # [H, W, C]
+            
+            # Generate chaotic sequence
+            total_pixels = H * W * C
+            chaotic_seq = self.generate_chaotic_sequence(total_pixels * 2)  # Extra length for safety
+            
+            # Encrypt using recursive algorithm
+            encrypted_img, _ = self.recursion_encryption(
+                img_np.copy(), H, W, chaotic_seq, seq_offset=0
+            )
+            
+            # Convert back to tensor
+            encrypted_tensor = torch.from_numpy(encrypted_img.transpose(2, 0, 1)).float()
+            encrypted_images[b] = encrypted_tensor.to(images.device)
+        
+        return encrypted_images
+    
+    def decrypt_batch(self, images: torch.Tensor) -> torch.Tensor:
+        """
+        Decrypt a batch of images using recursive permutation.
+        
+        Args:
+            images: Batch of encrypted images [B, C, H, W]
+            
+        Returns:
+            Decrypted batch of images
+        """
+        B, C, H, W = images.shape
+        decrypted_images = torch.zeros_like(images)
+        
+        for b in range(B):
+            # Convert to numpy
+            img_np = images[b].cpu().numpy().transpose(1, 2, 0)  # [H, W, C]
+            
+            # Generate same chaotic sequence (deterministic)
+            total_pixels = H * W * C
+            chaotic_seq = self.generate_chaotic_sequence(total_pixels * 2)  # Extra length for safety
+            
+            # Decrypt using recursive algorithm
+            decrypted_img, _ = self.recursion_decryption(
+                img_np.copy(), H, W, chaotic_seq, seq_offset=0
+            )
+            
+            # Convert back to tensor
+            decrypted_tensor = torch.from_numpy(decrypted_img.transpose(2, 0, 1)).float()
+            decrypted_images[b] = decrypted_tensor.to(images.device)
+        
+        return decrypted_images
 
 
 if __name__ == "__main__":
