@@ -146,15 +146,33 @@ class DynamicHidingNetwork(nn.Module):
             fusion_out = fusion_layer(features_upsampled)
             fusion_outputs.append(fusion_out)
         
+        # Ensure embedding mask has the same spatial dimensions as fusion outputs
+        # Resize embedding mask to match fusion output dimensions if needed
+        target_size = fusion_outputs[0].shape[-2:]  # Get H, W from first fusion output
+        if embedding_mask.shape[-2:] != target_size:
+            embedding_mask_resized = F.interpolate(
+                embedding_mask, size=target_size, 
+                mode='bilinear', align_corners=False
+            )
+        else:
+            embedding_mask_resized = embedding_mask
+        
         # Combine fusion outputs with embedding mask
-        combined_features = torch.cat(fusion_outputs + [embedding_mask], dim=1)
+        combined_features = torch.cat(fusion_outputs + [embedding_mask_resized], dim=1)
         
         # Dynamic embedding fusion
         embedding_residual = self.dynamic_fusion(combined_features)
         
-        # Apply mask-guided embedding
-        masked_residual = embedding_residual * embedding_mask
+        # Upsample embedding residual to image size if needed
+        if embedding_residual.shape[-2:] != (self.img_size, self.img_size):
+            embedding_residual = F.interpolate(
+                embedding_residual, size=(self.img_size, self.img_size), 
+                mode='bilinear', align_corners=False
+            )
         
+        # Apply mask-guided embedding using original full-resolution mask
+        masked_residual = embedding_residual * embedding_mask
+            
         # Generate initial container
         initial_container = cover_image + masked_residual
         initial_container = torch.clamp(initial_container, 0, 1)
