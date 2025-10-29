@@ -486,7 +486,9 @@ def main():
         }
         
         # Save config
-        os.makedirs(os.path.dirname(args.config), exist_ok=True)
+        config_dir = os.path.dirname(args.config)
+        if config_dir:  # Only create directory if there's a directory path
+            os.makedirs(config_dir, exist_ok=True)
         with open(args.config, 'w') as f:
             json.dump(config, f, indent=2)
         print(f"Created config file: {args.config}")
