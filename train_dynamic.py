@@ -469,7 +469,7 @@ def main():
             'embed_dim': 48,  # Reduced for CPU efficiency
             'num_secret_images': 1 if args.model_type != 'DynamicTRPSteg_H2' else 2,
             'use_encryption': args.model_type == 'DynamicTRPSteg_Enc',
-            'batch_size': 4,  # CPU-friendly batch size
+            'batch_size': 2,  # Further reduced for CPU
             'learning_rate': 0.0001,
             'beta': 1.0,
             'gamma': 0.5,
@@ -479,10 +479,12 @@ def main():
             'lr_gamma': 0.8,
             'data_dir': './data/imagenet',
             'use_synthetic': True,
-            'num_workers': 2,
+            'num_workers': 1,  # Reduced for CPU
             'checkpoint_dir': './checkpoints_dynamic',
             'log_dir': './logs_dynamic',
-            'save_freq': 5
+            'save_freq': 5,
+            'window_size': 6,  # Changed to 6 to divide evenly into 36 (36/6=6)
+            'patch_size': 4
         }
         
         # Save config

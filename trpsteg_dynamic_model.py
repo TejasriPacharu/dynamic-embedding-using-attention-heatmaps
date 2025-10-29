@@ -22,7 +22,7 @@ class DynamicHidingNetwork(nn.Module):
     
     def __init__(self, img_size: int = 144, embed_dim: int = 48, num_secret_images: int = 1,
                  use_encryption: bool = False, depths: List[int] = [2, 2], 
-                 num_heads: List[int] = [3, 6]):
+                 num_heads: List[int] = [3, 6], window_size: int = 7):
         super().__init__()
         self.img_size = img_size
         self.embed_dim = embed_dim
@@ -42,12 +42,12 @@ class DynamicHidingNetwork(nn.Module):
         self.swin_encoder = SwinTransformerEncoderWithAttention(
             img_size=img_size, patch_size=4, in_chans=input_channels,
             embed_dim=embed_dim, depths=depths, num_heads=num_heads,
-            window_size=7, mlp_ratio=2., drop_path_rate=0.1
+            window_size=window_size, mlp_ratio=2., drop_path_rate=0.1
         )
         
         # Attention heatmap extractor for dynamic embedding
         self.attention_extractor = AttentionHeatmapExtractor(
-            img_size=img_size, patch_size=4, window_size=7,
+            img_size=img_size, patch_size=4, window_size=window_size,
             embed_dim=embed_dim, num_heads=num_heads[0]
         )
         
@@ -174,7 +174,7 @@ class SharedAttentionExtractionNetwork(nn.Module):
     
     def __init__(self, img_size: int = 144, embed_dim: int = 48, num_secret_images: int = 1,
                  use_encryption: bool = False, depths: List[int] = [2, 2], 
-                 num_heads: List[int] = [3, 6]):
+                 num_heads: List[int] = [3, 6], window_size: int = 7):
         super().__init__()
         self.img_size = img_size
         self.embed_dim = embed_dim
@@ -185,12 +185,12 @@ class SharedAttentionExtractionNetwork(nn.Module):
         self.swin_encoder = SwinTransformerEncoderWithAttention(
             img_size=img_size, patch_size=4, in_chans=3,
             embed_dim=embed_dim, depths=depths, num_heads=num_heads,
-            window_size=7, mlp_ratio=2., drop_path_rate=0.1
+            window_size=window_size, mlp_ratio=2., drop_path_rate=0.1
         )
         
         # Shared attention extractor (same as hiding network)
         self.attention_extractor = AttentionHeatmapExtractor(
-            img_size=img_size, patch_size=4, window_size=7,
+            img_size=img_size, patch_size=4, window_size=window_size,
             embed_dim=embed_dim, num_heads=num_heads[0]
         )
         
@@ -298,7 +298,7 @@ class AttentionGuidedExtractionNetwork(nn.Module):
     
     def __init__(self, img_size: int = 144, embed_dim: int = 48, num_secret_images: int = 1,
                  use_encryption: bool = False, depths: List[int] = [2, 2], 
-                 num_heads: List[int] = [3, 6]):
+                 num_heads: List[int] = [3, 6], window_size: int = 7):
         super().__init__()
         self.img_size = img_size
         self.embed_dim = embed_dim
@@ -309,7 +309,7 @@ class AttentionGuidedExtractionNetwork(nn.Module):
         self.container_encoder = SwinTransformerEncoderWithAttention(
             img_size=img_size, patch_size=4, in_chans=3,
             embed_dim=embed_dim, depths=depths, num_heads=num_heads,
-            window_size=7, mlp_ratio=2., drop_path_rate=0.1
+            window_size=window_size, mlp_ratio=2., drop_path_rate=0.1
         )
         
         # Attention-guided feature processor
@@ -419,7 +419,7 @@ class DynamicTRPStegModel(nn.Module):
     """
     
     def __init__(self, img_size: int = 144, embed_dim: int = 48, num_secret_images: int = 1,
-                 use_encryption: bool = False, extraction_strategy: str = 'both'):
+                 use_encryption: bool = False, extraction_strategy: str = 'both', window_size: int = 7):
         super().__init__()
         self.img_size = img_size
         self.embed_dim = embed_dim
@@ -436,7 +436,7 @@ class DynamicTRPStegModel(nn.Module):
             img_size=img_size, embed_dim=embed_dim, 
             num_secret_images=num_secret_images,
             use_encryption=use_encryption,
-            depths=depths, num_heads=num_heads
+            depths=depths, num_heads=num_heads, window_size=window_size
         )
         
         # Extraction networks (both strategies)
@@ -445,7 +445,7 @@ class DynamicTRPStegModel(nn.Module):
                 img_size=img_size, embed_dim=embed_dim,
                 num_secret_images=num_secret_images,
                 use_encryption=use_encryption,
-                depths=depths, num_heads=num_heads
+                depths=depths, num_heads=num_heads, window_size=window_size
             )
         
         if extraction_strategy in ['guided', 'both']:
@@ -453,7 +453,7 @@ class DynamicTRPStegModel(nn.Module):
                 img_size=img_size, embed_dim=embed_dim,
                 num_secret_images=num_secret_images,
                 use_encryption=use_encryption,
-                depths=depths, num_heads=num_heads
+                depths=depths, num_heads=num_heads, window_size=window_size
             )
     
     def hide(self, cover_image: torch.Tensor, secret_images) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -610,7 +610,8 @@ def create_dynamic_trpsteg_model(config: Dict[str, Any]) -> DynamicTRPStegModel:
             embed_dim=config.get('embed_dim', 48),
             num_secret_images=1,
             use_encryption=False,
-            extraction_strategy='both'
+            extraction_strategy='both',
+            window_size=config.get('window_size', 7)
         )
     elif model_type == 'DynamicTRPSteg_H2':
         return DynamicTRPStegModel(
@@ -618,7 +619,8 @@ def create_dynamic_trpsteg_model(config: Dict[str, Any]) -> DynamicTRPStegModel:
             embed_dim=config.get('embed_dim', 48),
             num_secret_images=2,
             use_encryption=False,
-            extraction_strategy='both'
+            extraction_strategy='both',
+            window_size=config.get('window_size', 7)
         )
     elif model_type == 'DynamicTRPSteg_Enc':
         return DynamicTRPStegModel(
@@ -626,7 +628,8 @@ def create_dynamic_trpsteg_model(config: Dict[str, Any]) -> DynamicTRPStegModel:
             embed_dim=config.get('embed_dim', 48),
             num_secret_images=1,
             use_encryption=True,
-            extraction_strategy='both'
+            extraction_strategy='both',
+            window_size=config.get('window_size', 7)
         )
     else:
         raise ValueError(f"Unknown model type: {model_type}")
@@ -643,7 +646,8 @@ def test_dynamic_trpsteg_model():
     config = {
         'model_type': 'DynamicTRPSteg_H1',
         'img_size': 144,
-        'embed_dim': 48
+        'embed_dim': 48,
+        'window_size': 6
     }
     
     # Create model

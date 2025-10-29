@@ -75,16 +75,30 @@ class PatchUnembedding(nn.Module):
 def window_partition(x, window_size):
     """Partition into non-overlapping windows."""
     B, H, W, C = x.shape
+    
+    # Ensure window_size divides evenly into H and W
+    if H % window_size != 0 or W % window_size != 0:
+        # Pad the input to make it divisible
+        pad_h = (window_size - H % window_size) % window_size
+        pad_w = (window_size - W % window_size) % window_size
+        x = F.pad(x, (0, 0, 0, pad_w, 0, pad_h))
+        H, W = x.shape[1], x.shape[2]
+    
     x = x.view(B, H // window_size, window_size, W // window_size, window_size, C)
     windows = x.permute(0, 1, 3, 2, 4, 5).contiguous().view(-1, window_size, window_size, C)
     return windows
 
 
-def window_reverse(windows, window_size, H, W):
+def window_reverse(windows, window_size, H, W, original_H=None, original_W=None):
     """Reverse window partition."""
     B = int(windows.shape[0] / (H * W / window_size / window_size))
     x = windows.view(B, H // window_size, W // window_size, window_size, window_size, -1)
     x = x.permute(0, 1, 3, 2, 4, 5).contiguous().view(B, H, W, -1)
+    
+    # Crop back to original size if padding was applied
+    if original_H is not None and original_W is not None:
+        x = x[:, :original_H, :original_W, :]
+    
     return x
 
 
@@ -172,9 +186,22 @@ class SwinTransformerLayerWithAttention(nn.Module):
         self.shift_size = shift_size
         self.mlp_ratio = mlp_ratio
         
+        # Adjust window size if it's larger than input resolution
         if min(self.input_resolution) <= self.window_size:
             self.shift_size = 0
             self.window_size = min(self.input_resolution)
+        
+        # Further adjust window size to ensure it divides evenly
+        H, W = self.input_resolution
+        while H % self.window_size != 0 or W % self.window_size != 0:
+            self.window_size -= 1
+            if self.window_size < 1:
+                self.window_size = 1
+                break
+        
+        # Adjust shift size accordingly
+        if self.shift_size >= self.window_size:
+            self.shift_size = self.window_size // 2
         
         self.norm1 = norm_layer(dim)
         self.attn = WindowAttentionWithOutput(
@@ -224,22 +251,28 @@ class SwinTransformerLayerWithAttention(nn.Module):
         x = self.norm1(x)
         x = x.view(B, H, W, C)
         
+        # Store original dimensions
+        original_H, original_W = H, W
+        
         # Cyclic shift
         if self.shift_size > 0:
             shifted_x = torch.roll(x, shifts=(-self.shift_size, -self.shift_size), dims=(1, 2))
         else:
             shifted_x = x
         
-        # Partition windows
+        # Partition windows (this may add padding)
         x_windows = window_partition(shifted_x, self.window_size)
         x_windows = x_windows.view(-1, self.window_size * self.window_size, C)
+        
+        # Get the padded dimensions
+        padded_H, padded_W = shifted_x.shape[1], shifted_x.shape[2]
         
         # W-MSA/SW-MSA
         attn_windows, attention_weights = self.attn(x_windows, mask=self.attn_mask)
         
         # Merge windows
         attn_windows = attn_windows.view(-1, self.window_size, self.window_size, C)
-        shifted_x = window_reverse(attn_windows, self.window_size, H, W)
+        shifted_x = window_reverse(attn_windows, self.window_size, padded_H, padded_W, original_H, original_W)
         
         # Reverse cyclic shift
         if self.shift_size > 0:
