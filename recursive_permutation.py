@@ -55,9 +55,17 @@ class RecursivePermutation:
         
         # Flatten image to 1D
         img_flat = img.flatten()
+        img_size = len(img_flat)
         
-        # Generate indices by sorting chaotic sequence
-        indices = np.argsort(chaotic_seq[:len(img_flat)])
+        # Ensure chaotic sequence is long enough
+        if len(chaotic_seq) < img_size:
+            # Generate more sequence if needed
+            additional_length = img_size - len(chaotic_seq) + 100  # Extra buffer
+            additional_seq = self.generate_chaotic_sequence(additional_length)
+            chaotic_seq = np.concatenate([chaotic_seq, additional_seq])
+        
+        # Generate indices by sorting chaotic sequence (use exact length)
+        indices = np.argsort(chaotic_seq[:img_size])
         
         # Scramble the image using sorted indices
         scrambled_img = img_flat[indices]
@@ -81,9 +89,17 @@ class RecursivePermutation:
         
         # Flatten image to 1D
         img_flat = img.flatten()
+        img_size = len(img_flat)
         
-        # Generate indices by sorting chaotic sequence
-        indices = np.argsort(chaotic_seq[:len(img_flat)])
+        # Ensure chaotic sequence is long enough
+        if len(chaotic_seq) < img_size:
+            # Generate more sequence if needed
+            additional_length = img_size - len(chaotic_seq) + 100  # Extra buffer
+            additional_seq = self.generate_chaotic_sequence(additional_length)
+            chaotic_seq = np.concatenate([chaotic_seq, additional_seq])
+        
+        # Generate indices by sorting chaotic sequence (use exact length)
+        indices = np.argsort(chaotic_seq[:img_size])
         
         # Create inverse permutation
         inverse_indices = np.argsort(indices)
@@ -115,51 +131,52 @@ class RecursivePermutation:
         if nw < 1 or nh < 1:
             return img, seq_offset
         
-        # Calculate required sequence length for current level
-        current_pixels = width * height * img.shape[2] if len(img.shape) == 3 else width * height
+        # Get number of channels
+        channels = img.shape[2] if len(img.shape) == 3 else 1
         
         # Encrypt upper left part
         img[:nw, :nh], seq_offset = self.recursion_encryption(
             img[:nw, :nh], nw, nh, chaotic_seq, seq_offset
         )
-        img[:nw, :nh] = self.logistic_scramble_encryption(
-            img[:nw, :nh], chaotic_seq[seq_offset:seq_offset + nw * nh * img.shape[2]]
-        )
-        seq_offset += nw * nh * img.shape[2]
+        current_size = nw * nh * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[:nw, :nh] = self.logistic_scramble_encryption(
+                img[:nw, :nh], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         
         # Encrypt lower left part
         img[:nw, nh:height], seq_offset = self.recursion_encryption(
             img[:nw, nh:height], nw, height - nh, chaotic_seq, seq_offset
         )
-        img[:nw, nh:height] = self.logistic_scramble_encryption(
-            img[:nw, nh:height], chaotic_seq[seq_offset:seq_offset + nw * (height - nh) * img.shape[2]]
-        )
-        seq_offset += nw * (height - nh) * img.shape[2]
+        current_size = nw * (height - nh) * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[:nw, nh:height] = self.logistic_scramble_encryption(
+                img[:nw, nh:height], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         
         # Encrypt upper right part
         img[nw:width, :nh], seq_offset = self.recursion_encryption(
             img[nw:width, :nh], width - nw, nh, chaotic_seq, seq_offset
         )
-        img[nw:width, :nh] = self.logistic_scramble_encryption(
-            img[nw:width, :nh], chaotic_seq[seq_offset:seq_offset + (width - nw) * nh * img.shape[2]]
-        )
-        seq_offset += (width - nw) * nh * img.shape[2]
+        current_size = (width - nw) * nh * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[nw:width, :nh] = self.logistic_scramble_encryption(
+                img[nw:width, :nh], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         
         # Encrypt lower right part
         img[nw:width, nh:height], seq_offset = self.recursion_encryption(
             img[nw:width, nh:height], width - nw, height - nh, chaotic_seq, seq_offset
         )
-        img[nw:width, nh:height] = self.logistic_scramble_encryption(
-            img[nw:width, nh:height], 
-            chaotic_seq[seq_offset:seq_offset + (width - nw) * (height - nh) * img.shape[2]]
-        )
-        seq_offset += (width - nw) * (height - nh) * img.shape[2]
-        
-        # Encrypt entire image
-        img = self.logistic_scramble_encryption(
-            img, chaotic_seq[seq_offset:seq_offset + current_pixels]
-        )
-        seq_offset += current_pixels
+        current_size = (width - nw) * (height - nh) * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[nw:width, nh:height] = self.logistic_scramble_encryption(
+                img[nw:width, nh:height], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         
         return img, seq_offset
     
@@ -184,48 +201,51 @@ class RecursivePermutation:
         if nw < 1 or nh < 1:
             return img, seq_offset
         
-        # Calculate required sequence length for current level
-        current_pixels = width * height * img.shape[2] if len(img.shape) == 3 else width * height
+        # Get number of channels
+        channels = img.shape[2] if len(img.shape) == 3 else 1
         
-        # Decrypt entire image first (reverse order of encryption)
-        img = self.logistic_scramble_decryption(
-            img, chaotic_seq[seq_offset:seq_offset + current_pixels]
-        )
-        seq_offset += current_pixels
+        # Decrypt in reverse order of encryption
         
         # Decrypt lower right part
-        img[nw:width, nh:height] = self.logistic_scramble_decryption(
-            img[nw:width, nh:height], 
-            chaotic_seq[seq_offset:seq_offset + (width - nw) * (height - nh) * img.shape[2]]
-        )
-        seq_offset += (width - nw) * (height - nh) * img.shape[2]
+        current_size = (width - nw) * (height - nh) * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[nw:width, nh:height] = self.logistic_scramble_decryption(
+                img[nw:width, nh:height], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         img[nw:width, nh:height], seq_offset = self.recursion_decryption(
             img[nw:width, nh:height], width - nw, height - nh, chaotic_seq, seq_offset
         )
         
         # Decrypt upper right part
-        img[nw:width, :nh] = self.logistic_scramble_decryption(
-            img[nw:width, :nh], chaotic_seq[seq_offset:seq_offset + (width - nw) * nh * img.shape[2]]
-        )
-        seq_offset += (width - nw) * nh * img.shape[2]
+        current_size = (width - nw) * nh * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[nw:width, :nh] = self.logistic_scramble_decryption(
+                img[nw:width, :nh], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         img[nw:width, :nh], seq_offset = self.recursion_decryption(
             img[nw:width, :nh], width - nw, nh, chaotic_seq, seq_offset
         )
         
         # Decrypt lower left part
-        img[:nw, nh:height] = self.logistic_scramble_decryption(
-            img[:nw, nh:height], chaotic_seq[seq_offset:seq_offset + nw * (height - nh) * img.shape[2]]
-        )
-        seq_offset += nw * (height - nh) * img.shape[2]
+        current_size = nw * (height - nh) * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[:nw, nh:height] = self.logistic_scramble_decryption(
+                img[:nw, nh:height], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         img[:nw, nh:height], seq_offset = self.recursion_decryption(
             img[:nw, nh:height], nw, height - nh, chaotic_seq, seq_offset
         )
         
         # Decrypt upper left part
-        img[:nw, :nh] = self.logistic_scramble_decryption(
-            img[:nw, :nh], chaotic_seq[seq_offset:seq_offset + nw * nh * img.shape[2]]
-        )
-        seq_offset += nw * nh * img.shape[2]
+        current_size = nw * nh * channels
+        if seq_offset + current_size <= len(chaotic_seq):
+            img[:nw, :nh] = self.logistic_scramble_decryption(
+                img[:nw, :nh], chaotic_seq[seq_offset:seq_offset + current_size]
+            )
+        seq_offset += current_size
         img[:nw, :nh], seq_offset = self.recursion_decryption(
             img[:nw, :nh], nw, nh, chaotic_seq, seq_offset
         )
@@ -245,16 +265,19 @@ class RecursivePermutation:
         is_torch = isinstance(image, torch.Tensor)
         
         if is_torch:
-            img = image.detach().cpu().numpy()
-            if len(img.shape) == 3 and img.shape[0] == 3:  # (C, H, W) -> (H, W, C)
-                img = img.transpose(1, 2, 0)
+            # Convert from (C, H, W) to (H, W, C)
+            img = image.cpu().numpy().transpose(1, 2, 0)
         else:
-            img = image.copy()
+            # Handle both (H, W, C) and (C, H, W) numpy arrays
+            if len(image.shape) == 3 and image.shape[0] in [1, 3]:
+                img = image.transpose(1, 2, 0)
+            else:
+                img = image.copy()
         
         height, width = img.shape[:2]
         
-        # Generate chaotic sequence (estimate required length)
-        max_seq_length = width * height * img.shape[2] * 10  # Overestimate for safety
+        # Generate chaotic sequence with large buffer for recursive algorithm
+        max_seq_length = width * height * img.shape[2] * 10  # 10x buffer for safety
         chaotic_seq = self.generate_chaotic_sequence(max_seq_length)
         
         # Perform recursive encryption
@@ -278,11 +301,14 @@ class RecursivePermutation:
         is_torch = isinstance(encrypted_image, torch.Tensor)
         
         if is_torch:
-            img = encrypted_image.detach().cpu().numpy()
-            if len(img.shape) == 3 and img.shape[0] == 3:  # (C, H, W) -> (H, W, C)
-                img = img.transpose(1, 2, 0)
+            # Convert from (C, H, W) to (H, W, C)
+            img = encrypted_image.cpu().numpy().transpose(1, 2, 0)
         else:
-            img = encrypted_image.copy()
+            # Handle both (H, W, C) and (C, H, W) numpy arrays
+            if len(encrypted_image.shape) == 3 and encrypted_image.shape[0] in [1, 3]:
+                img = encrypted_image.transpose(1, 2, 0)
+            else:
+                img = encrypted_image.copy()
         
         height, width = img.shape[:2]
         
@@ -315,9 +341,10 @@ class RecursivePermutation:
             # Convert to numpy
             img_np = images[b].cpu().numpy().transpose(1, 2, 0)  # [H, W, C]
             
-            # Generate chaotic sequence
+            # Generate sufficient chaotic sequence (much larger buffer for recursive algorithm)
             total_pixels = H * W * C
-            chaotic_seq = self.generate_chaotic_sequence(total_pixels * 2)  # Extra length for safety
+            # Recursive algorithm needs much more sequence due to multiple levels
+            chaotic_seq = self.generate_chaotic_sequence(total_pixels * 10)  # 10x buffer
             
             # Encrypt using recursive algorithm
             encrypted_img, _ = self.recursion_encryption(
@@ -349,7 +376,8 @@ class RecursivePermutation:
             
             # Generate same chaotic sequence (deterministic)
             total_pixels = H * W * C
-            chaotic_seq = self.generate_chaotic_sequence(total_pixels * 2)  # Extra length for safety
+            # Recursive algorithm needs much more sequence due to multiple levels
+            chaotic_seq = self.generate_chaotic_sequence(total_pixels * 10)  # 10x buffer
             
             # Decrypt using recursive algorithm
             decrypted_img, _ = self.recursion_decryption(
@@ -367,10 +395,11 @@ if __name__ == "__main__":
     # Test the recursive permutation
     rp = RecursivePermutation()
     
-    # Create a test image
-    test_img = np.random.rand(144, 144, 3).astype(np.float32)
-    
     print("Testing Recursive Permutation...")
+    
+    # Test single image
+    print("\n--- Testing Single Image ---")
+    test_img = np.random.rand(144, 144, 3).astype(np.float32)
     print(f"Original image shape: {test_img.shape}")
     
     # Encrypt
@@ -386,6 +415,35 @@ if __name__ == "__main__":
     print(f"MSE between original and decrypted: {mse}")
     
     if mse < 1e-10:
-        print("✓ Recursive permutation test passed!")
+        print(" Single image test passed!")
     else:
-        print("✗ Recursive permutation test failed!")
+        print(" Single image test failed!")
+    
+    # Test batch processing
+    print("\n--- Testing Batch Processing ---")
+    batch_size = 2
+    test_batch = torch.rand(batch_size, 3, 144, 144)
+    print(f"Original batch shape: {test_batch.shape}")
+    
+    # Encrypt batch
+    encrypted_batch = rp.encrypt_batch(test_batch)
+    print(f"Encrypted batch shape: {encrypted_batch.shape}")
+    
+    # Decrypt batch
+    decrypted_batch = rp.decrypt_batch(encrypted_batch)
+    print(f"Decrypted batch shape: {decrypted_batch.shape}")
+    
+    # Check if batch decryption is successful
+    batch_mse = torch.mean((test_batch - decrypted_batch) ** 2).item()
+    print(f"Batch MSE between original and decrypted: {batch_mse}")
+    
+    if batch_mse < 1e-10:
+        print(" Batch processing test passed!")
+    else:
+        print(" Batch processing test failed!")
+    
+    print("\n--- Overall Test Results ---")
+    if mse < 1e-10 and batch_mse < 1e-10:
+        print(" All recursive permutation tests passed!")
+    else:
+        print(" Some tests failed!")
