@@ -265,8 +265,8 @@ class RecursivePermutation:
         is_torch = isinstance(image, torch.Tensor)
         
         if is_torch:
-            # Convert from (C, H, W) to (H, W, C)
-            img = image.cpu().numpy().transpose(1, 2, 0)
+            # Convert from (C, H, W) to (H, W, C) (detach from gradient computation)
+            img = image.detach().cpu().numpy().transpose(1, 2, 0)
         else:
             # Handle both (H, W, C) and (C, H, W) numpy arrays
             if len(image.shape) == 3 and image.shape[0] in [1, 3]:
@@ -301,8 +301,8 @@ class RecursivePermutation:
         is_torch = isinstance(encrypted_image, torch.Tensor)
         
         if is_torch:
-            # Convert from (C, H, W) to (H, W, C)
-            img = encrypted_image.cpu().numpy().transpose(1, 2, 0)
+            # Convert from (C, H, W) to (H, W, C) (detach from gradient computation)
+            img = encrypted_image.detach().cpu().numpy().transpose(1, 2, 0)
         else:
             # Handle both (H, W, C) and (C, H, W) numpy arrays
             if len(encrypted_image.shape) == 3 and encrypted_image.shape[0] in [1, 3]:
@@ -323,6 +323,7 @@ class RecursivePermutation:
             decrypted_img = torch.from_numpy(decrypted_img.transpose(2, 0, 1)).float()
             
         return decrypted_img
+
     
     def encrypt_batch(self, images: torch.Tensor) -> torch.Tensor:
         """
@@ -338,8 +339,8 @@ class RecursivePermutation:
         encrypted_images = torch.zeros_like(images)
         
         for b in range(B):
-            # Convert to numpy
-            img_np = images[b].cpu().numpy().transpose(1, 2, 0)  # [H, W, C]
+            # Convert to numpy (detach from gradient computation)
+            img_np = images[b].detach().cpu().numpy().transpose(1, 2, 0)  # [H, W, C]
             
             # Generate sufficient chaotic sequence (much larger buffer for recursive algorithm)
             total_pixels = H * W * C
@@ -371,8 +372,8 @@ class RecursivePermutation:
         decrypted_images = torch.zeros_like(images)
         
         for b in range(B):
-            # Convert to numpy
-            img_np = images[b].cpu().numpy().transpose(1, 2, 0)  # [H, W, C]
+            # Convert to numpy (detach from gradient computation)
+            img_np = images[b].detach().cpu().numpy().transpose(1, 2, 0)  # [H, W, C]
             
             # Generate same chaotic sequence (deterministic)
             total_pixels = H * W * C
