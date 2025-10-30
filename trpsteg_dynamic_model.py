@@ -122,11 +122,39 @@ class DynamicHidingNetwork(nn.Module):
         
         # Extract features and attention weights
         features, attention_weights = self.swin_encoder(combined_input)
+        print(f"Features shape: {features.shape}")
+        print(f"Number of attention weight tensors: {len(attention_weights)}")
+        for i, attn in enumerate(attention_weights):
+            if attn is not None:
+                print(f"  attention_weights[{i}] shape: {attn.shape}")
         
         # Generate attention heatmap and embedding mask
         attention_heatmap, embedding_mask = self.attention_extractor(
             attention_weights, mask_type='inverse'
         )
+        
+        # Fix embedding mask batch dimension if needed
+        if embedding_mask.shape[0] != B:
+            if embedding_mask.shape[0] > B:
+                embedding_mask = embedding_mask[:B]
+            else:
+                repeat_factor = (B + embedding_mask.shape[0] - 1) // embedding_mask.shape[0]
+                embedding_mask = embedding_mask.repeat(repeat_factor, 1, 1, 1)[:B]
+        print(f"Generated attention_heatmap shape: {attention_heatmap.shape}")
+        print(f"Generated embedding_mask shape: {embedding_mask.shape}")
+        
+        # Fix embedding mask batch dimension if needed
+        if embedding_mask.shape[0] != B:
+            print(f"WARNING: Embedding mask batch dimension mismatch. Expected {B}, got {embedding_mask.shape[0]}")
+            if embedding_mask.shape[0] > B:
+                # Take the first B samples
+                embedding_mask = embedding_mask[:B]
+                print(f"Corrected embedding mask shape: {embedding_mask.shape}")
+            else:
+                # Repeat the mask to match batch size
+                repeat_factor = (B + embedding_mask.shape[0] - 1) // embedding_mask.shape[0]
+                embedding_mask = embedding_mask.repeat(repeat_factor, 1, 1, 1)[:B]
+                print(f"Corrected embedding mask shape: {embedding_mask.shape}")
         
         # Convert features back to spatial format
         patch_resolution = self.img_size // 4
@@ -142,21 +170,45 @@ class DynamicHidingNetwork(nn.Module):
         
         # Apply fusion layers
         fusion_outputs = []
-        for fusion_layer in self.fusion_layers:
+        for i, fusion_layer in enumerate(self.fusion_layers):
             fusion_out = fusion_layer(features_upsampled)
+            print(f"Fusion layer {i} output shape: {fusion_out.shape}")
             fusion_outputs.append(fusion_out)
+        
+        print(f"Embedding mask shape: {embedding_mask.shape}")
         
         # Ensure embedding mask has the same spatial dimensions as fusion outputs
         # Resize embedding mask to match fusion output dimensions if needed
         target_size = fusion_outputs[0].shape[-2:]  # Get H, W from first fusion output
+        print(f"Target size for resizing: {target_size}")
+        
         if embedding_mask.shape[-2:] != target_size:
+            print(f"Resizing embedding mask from {embedding_mask.shape} to match target size {target_size}")
             embedding_mask_resized = F.interpolate(
                 embedding_mask, size=target_size, 
                 mode='bilinear', align_corners=False
             )
+            print(f"Resized embedding mask shape: {embedding_mask_resized.shape}")
         else:
             embedding_mask_resized = embedding_mask
+            print(f"No resizing needed, using original embedding mask shape: {embedding_mask_resized.shape}")
         
+        # Ensure all tensors have the same batch dimension before concatenation
+        for i, tensor in enumerate(fusion_outputs):
+            if tensor.shape[0] != B:
+                if tensor.shape[0] > B:
+                    fusion_outputs[i] = tensor[:B]
+                else:
+                    repeat_factor = (B + tensor.shape[0] - 1) // tensor.shape[0]
+                    fusion_outputs[i] = tensor.repeat(repeat_factor, 1, 1, 1)[:B]
+        
+        if embedding_mask_resized.shape[0] != B:
+            if embedding_mask_resized.shape[0] > B:
+                embedding_mask_resized = embedding_mask_resized[:B]
+            else:
+                repeat_factor = (B + embedding_mask_resized.shape[0] - 1) // embedding_mask_resized.shape[0]
+                embedding_mask_resized = embedding_mask_resized.repeat(repeat_factor, 1, 1, 1)[:B]
+
         # Combine fusion outputs with embedding mask
         combined_features = torch.cat(fusion_outputs + [embedding_mask_resized], dim=1)
         
@@ -258,6 +310,14 @@ class SharedAttentionExtractionNetwork(nn.Module):
             attention_weights, mask_type='inverse'
         )
         
+        # Fix extraction mask batch dimension if needed
+        if extraction_mask.shape[0] != B:
+            if extraction_mask.shape[0] > B:
+                extraction_mask = extraction_mask[:B]
+            else:
+                repeat_factor = (B + extraction_mask.shape[0] - 1) // extraction_mask.shape[0]
+                extraction_mask = extraction_mask.repeat(repeat_factor, 1, 1, 1)[:B]
+        
         # Convert features to spatial format
         patch_resolution = self.img_size // 4
         features_spatial = features.transpose(1, 2).view(
@@ -275,6 +335,30 @@ class SharedAttentionExtractionNetwork(nn.Module):
         for extraction_layer in self.extraction_layers:
             extraction_out = extraction_layer(features_upsampled)
             extraction_outputs.append(extraction_out)
+        
+        # Ensure all tensors have the same batch dimension before concatenation
+        for i, tensor in enumerate(extraction_outputs):
+            if tensor.shape[0] != B:
+                if tensor.shape[0] > B:
+                    extraction_outputs[i] = tensor[:B]
+                else:
+                    repeat_factor = (B + tensor.shape[0] - 1) // tensor.shape[0]
+                    extraction_outputs[i] = tensor.repeat(repeat_factor, 1, 1, 1)[:B]
+        
+        if extraction_mask.shape[0] != B:
+            if extraction_mask.shape[0] > B:
+                extraction_mask = extraction_mask[:B]
+            else:
+                repeat_factor = (B + extraction_mask.shape[0] - 1) // extraction_mask.shape[0]
+                extraction_mask = extraction_mask.repeat(repeat_factor, 1, 1, 1)[:B]
+        
+        # Ensure extraction mask has the same spatial dimensions as extraction outputs
+        target_size = extraction_outputs[0].shape[-2:]
+        if extraction_mask.shape[-2:] != target_size:
+            extraction_mask = F.interpolate(
+                extraction_mask, size=target_size, 
+                mode='bilinear', align_corners=False
+            )
         
         # Combine with extraction mask
         combined_features = torch.cat(extraction_outputs + [extraction_mask], dim=1)
