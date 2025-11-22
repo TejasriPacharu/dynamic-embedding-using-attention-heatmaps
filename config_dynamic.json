@@ -1,0 +1,23 @@
+{
+  "model_type": "DynamicTRPSteg_H1",
+  "img_size": 144,
+  "embed_dim": 48,
+  "num_secret_images": 1,
+  "use_encryption": false,
+  "batch_size": 2,
+  "learning_rate": 0.0001,
+  "beta": 1.0,
+  "gamma": 0.5,
+  "strategy_weight": 0.5,
+  "epochs": 50,
+  "lr_step_size": 20,
+  "lr_gamma": 0.8,
+  "data_dir": "./data/imagenet",
+  "use_synthetic": true,
+  "num_workers": 1,
+  "checkpoint_dir": "./checkpoints_dynamic",
+  "log_dir": "./logs_dynamic",
+  "save_freq": 5,
+  "window_size": 6,
+  "patch_size": 4
+}
