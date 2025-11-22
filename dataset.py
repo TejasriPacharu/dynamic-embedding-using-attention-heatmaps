@@ -10,7 +10,8 @@ import random
 
 class ImageNetSteganographyDataset(data.Dataset):
     """
-    Dataset for TRPSteg training using ImageNet images.
+    Dataset for TRPSteg training using organized directory structure.
+    Expects directory structure: dataset/train, dataset/val, dataset/test
     Provides cover and secret image pairs for steganography training.
     """
     
@@ -20,7 +21,7 @@ class ImageNetSteganographyDataset(data.Dataset):
         Initialize dataset.
         
         Args:
-            root_dir: Root directory containing ImageNet images
+            root_dir: Root directory containing dataset folder with train/val/test subdirs
             split: 'train', 'val', or 'test'
             img_size: Target image size (144x144 as per paper)
             num_secret_images: Number of secret images to hide (1 or 2)
@@ -41,22 +42,28 @@ class ImageNetSteganographyDataset(data.Dataset):
         else:
             self.transform = transform
         
-        # Load image paths
+        # Load image paths from the appropriate split directory
         self.image_paths = self._load_image_paths()
         
-        # Validate dataset size according to paper
+        # Validate dataset size
         self._validate_dataset_size()
     
     def _load_image_paths(self) -> List[str]:
-        """Load image paths from directory structure."""
+        """Load image paths from split-specific directory structure."""
         image_paths = []
         
         # Look for common image extensions
-        extensions = ['.jpg', '.jpeg', '.png', '.JPEG', '.JPG', '.PNG']
+        extensions = ['.jpg', '.jpeg', '.png', '.JPEG', '.JPG', '.PNG', '.bmp', '.BMP']
         
-        if os.path.isdir(self.root_dir):
-            # Walk through directory structure
-            for root, dirs, files in os.walk(self.root_dir):
+        # Construct path to split directory
+        split_dir = os.path.join(self.root_dir, self.split)
+        
+        if not os.path.exists(split_dir):
+            raise FileNotFoundError(f"Split directory not found: {split_dir}")
+        
+        if os.path.isdir(split_dir):
+            # Walk through split directory structure
+            for root, dirs, files in os.walk(split_dir):
                 for file in files:
                     if any(file.endswith(ext) for ext in extensions):
                         image_paths.append(os.path.join(root, file))
@@ -64,32 +71,24 @@ class ImageNetSteganographyDataset(data.Dataset):
         # Sort for reproducibility
         image_paths.sort()
         
-        # Split according to paper specifications
-        total_images = len(image_paths)
-        if total_images < 55000:  # 45k + 5k + 5k
-            print(f"Warning: Only {total_images} images found, may need more for paper specifications")
+        if len(image_paths) == 0:
+            raise ValueError(f"No images found in {split_dir}")
         
-        # Split ratios: 45k train, 5k val, 5k test
-        train_end = min(45000, int(0.818 * total_images))  # ~81.8%
-        val_end = train_end + min(5000, int(0.091 * total_images))  # ~9.1%
-        
-        if self.split == 'train':
-            return image_paths[:train_end]
-        elif self.split == 'val':
-            return image_paths[train_end:val_end]
-        else:  # test
-            return image_paths[val_end:val_end + min(5000, len(image_paths) - val_end)]
+        print(f"Found {len(image_paths)} images in {split_dir}")
+        return image_paths
     
     def _validate_dataset_size(self):
-        """Validate dataset size according to paper specifications."""
-        expected_sizes = {'train': 45000, 'val': 5000, 'test': 5000}
+        """Validate dataset size."""
         actual_size = len(self.image_paths)
-        expected_size = expected_sizes[self.split]
-        
-        if actual_size < expected_size:
-            print(f"Warning: {self.split} set has {actual_size} images, expected {expected_size}")
-        else:
-            print(f"{self.split} set: {actual_size} images loaded")
+    
+        if actual_size == 0:
+            raise ValueError(f"No images found in {self.split} split")
+    
+        print(f"{self.split} set: {actual_size} images loaded")
+    
+    # Warn if dataset is very small
+        if actual_size < 100:
+            print(f"Warning: {self.split} set has only {actual_size} images, consider adding more for better training")
     
     def __len__(self) -> int:
         return len(self.image_paths)
@@ -175,7 +174,6 @@ class SyntheticSteganographyDataset(data.Dataset):
         else:
             return cover_image, secret_images
 
-
 def create_data_loaders(data_dir: str, batch_size: int = 8, img_size: int = 144,
                        num_secret_images: int = 1, num_workers: int = 4,
                        use_synthetic: bool = False) -> Tuple[data.DataLoader, data.DataLoader, data.DataLoader]:
@@ -183,26 +181,40 @@ def create_data_loaders(data_dir: str, batch_size: int = 8, img_size: int = 144,
     Create data loaders for training, validation, and testing.
     
     Args:
-        data_dir: Directory containing ImageNet images
+        data_dir: Directory containing dataset folder with train/val/test subdirs
         batch_size: Batch size
         img_size: Image size
         num_secret_images: Number of secret images to hide
         num_workers: Number of worker processes
-        use_synthetic: Use synthetic data if ImageNet not available
+        use_synthetic: Use synthetic data if real dataset not available
         
     Returns:
         Tuple of (train_loader, val_loader, test_loader)
     """
     
-    if use_synthetic or not os.path.exists(data_dir):
+    # Check if the dataset directory structure exists
+    train_dir = os.path.join(data_dir, 'train')
+    val_dir = os.path.join(data_dir, 'val')
+    test_dir = os.path.join(data_dir, 'test')
+    
+    dataset_exists = (os.path.exists(train_dir) and 
+                     os.path.exists(val_dir) and 
+                     os.path.exists(test_dir))
+    
+    if use_synthetic or not dataset_exists:
+        if not dataset_exists:
+            print(f"Dataset directory structure not found at {data_dir}")
+            print("Expected structure: dataset/train, dataset/val, dataset/test")
         print("Using synthetic dataset...")
+        
         # Create synthetic datasets
         train_dataset = SyntheticSteganographyDataset(45000, img_size, num_secret_images)
         val_dataset = SyntheticSteganographyDataset(5000, img_size, num_secret_images)
         test_dataset = SyntheticSteganographyDataset(5000, img_size, num_secret_images)
     else:
-        print(f"Using ImageNet dataset from {data_dir}...")
-        # Create ImageNet datasets
+        print(f"Using real dataset from {data_dir}...")
+        
+        # Create transforms for training (with augmentation)
         train_transform = transforms.Compose([
             transforms.Resize((img_size, img_size)),
             transforms.RandomHorizontalFlip(p=0.5),
@@ -210,39 +222,55 @@ def create_data_loaders(data_dir: str, batch_size: int = 8, img_size: int = 144,
             transforms.ToTensor(),
         ])
         
+        # Create transforms for validation/test (no augmentation)
         val_test_transform = transforms.Compose([
             transforms.Resize((img_size, img_size)),
             transforms.ToTensor(),
         ])
         
-        train_dataset = ImageNetSteganographyDataset(
-            data_dir, 'train', img_size, num_secret_images, train_transform
-        )
-        val_dataset = ImageNetSteganographyDataset(
-            data_dir, 'val', img_size, num_secret_images, val_test_transform
-        )
-        test_dataset = ImageNetSteganographyDataset(
-            data_dir, 'test', img_size, num_secret_images, val_test_transform
-        )
+        try:
+            # Create datasets for each split
+            train_dataset = ImageNetSteganographyDataset(
+                data_dir, 'train', img_size, num_secret_images, train_transform
+            )
+            val_dataset = ImageNetSteganographyDataset(
+                data_dir, 'val', img_size, num_secret_images, val_test_transform
+            )
+            test_dataset = ImageNetSteganographyDataset(
+                data_dir, 'test', img_size, num_secret_images, val_test_transform
+            )
+        except (FileNotFoundError, ValueError) as e:
+            print(f"Error loading dataset: {e}")
+            print("Falling back to synthetic dataset...")
+            
+            # Fallback to synthetic data
+            train_dataset = SyntheticSteganographyDataset(45000, img_size, num_secret_images)
+            val_dataset = SyntheticSteganographyDataset(5000, img_size, num_secret_images)
+            test_dataset = SyntheticSteganographyDataset(5000, img_size, num_secret_images)
+    
+    # Determine collate function based on number of secret images
+    collate_fn = collate_fn_multiple_secrets if num_secret_images > 1 else None
     
     # Create data loaders
     train_loader = data.DataLoader(
         train_dataset, batch_size=batch_size, shuffle=True, 
-        num_workers=num_workers, pin_memory=True, drop_last=True
+        num_workers=num_workers, pin_memory=True, drop_last=True,
+        collate_fn=collate_fn
     )
     
     val_loader = data.DataLoader(
         val_dataset, batch_size=batch_size, shuffle=False,
-        num_workers=num_workers, pin_memory=True
+        num_workers=num_workers, pin_memory=True,
+        collate_fn=collate_fn
     )
     
     test_loader = data.DataLoader(
         test_dataset, batch_size=batch_size, shuffle=False,
-        num_workers=num_workers, pin_memory=True
+        num_workers=num_workers, pin_memory=True,
+        collate_fn=collate_fn
     )
     
     return train_loader, val_loader, test_loader
-
 
 def collate_fn_multiple_secrets(batch):
     """
