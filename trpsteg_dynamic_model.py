@@ -13,7 +13,6 @@ from swin_transformer_enhanced import (
 from attention_heatmap import AttentionHeatmapExtractor
 from recursive_permutation import RecursivePermutation
 
-
 class DynamicHidingNetwork(nn.Module):
     """
     Enhanced Hiding Network with Dynamic Embedding using Attention Heatmaps.
@@ -212,7 +211,6 @@ class DynamicHidingNetwork(nn.Module):
         
         return container_image, attention_heatmap, embedding_mask
 
-
 class SharedAttentionExtractionNetwork(nn.Module):
     """
     Strategy 1: Improved Shared Attention Module for Extraction.
@@ -256,7 +254,7 @@ class SharedAttentionExtractionNetwork(nn.Module):
             nn.ReLU(inplace=True),
         )
         
-        # Attention-guided refinement with improved color preservation
+        # Attention-guided refinement
         self.attention_guided_refinement = nn.Sequential(
             nn.Conv2d(16 + 1, 32, kernel_size=3, padding=1),  # +1 for attention mask
             nn.ReLU(inplace=True),
@@ -265,28 +263,17 @@ class SharedAttentionExtractionNetwork(nn.Module):
             nn.Conv2d(16, 3 * num_secret_images, kernel_size=3, padding=1),
         )
         
-        # Color-preserving final reconstruction
+        # Final reconstruction
         self.final_reconstruction = nn.Sequential(
             nn.Conv2d(3 * num_secret_images, 32, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.Conv2d(32, 16, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
-            # Color enhancement layer
+            nn.ReLU(inplace=True),           
             nn.Conv2d(16, 8, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.Conv2d(8, 3 * num_secret_images, kernel_size=1),
             nn.Sigmoid()  # Keep sigmoid for final output normalization
-        )
-        
-        # Add color correction layer for better color fidelity
-        self.color_correction = nn.Sequential(
-            nn.Conv2d(3 * num_secret_images, 16, kernel_size=1),
-            nn.ReLU(inplace=True),
-            nn.Conv2d(16, 3 * num_secret_images, kernel_size=1),
-            nn.Sigmoid()
-        )
-        
-        # Recursive permutation for decryption
+        )        # Recursive permutation for decryption
         if use_encryption:
             self.recursive_permutation = RecursivePermutation()
     
@@ -324,15 +311,8 @@ class SharedAttentionExtractionNetwork(nn.Module):
         guided_features = torch.cat([residual_features, extraction_mask], dim=1)
         
         # Apply attention-guided refinement
-        refined_output = self.attention_guided_refinement(guided_features)
-        
-        # Color-preserving final reconstruction
-        extracted_secrets = self.final_reconstruction(refined_output)
-        
-        # Apply color correction for better color fidelity
-        extracted_secrets = self.color_correction(extracted_secrets)
-        
-        # Apply decryption if enabled
+        refined_output = self.attention_guided_refinement(guided_features)        
+        extracted_secrets = self.final_reconstruction(refined_output)        # Apply decryption if enabled
         if self.use_encryption and hasattr(self, 'recursive_permutation'):
             extracted_secrets = self.recursive_permutation.decrypt_batch(extracted_secrets)
         
@@ -341,7 +321,6 @@ class SharedAttentionExtractionNetwork(nn.Module):
             return extracted_secrets
         else:
             return torch.split(extracted_secrets, 3, dim=1)
-
 
 class AttentionGuidedExtractionNetwork(nn.Module):
     """
@@ -406,7 +385,7 @@ class AttentionGuidedExtractionNetwork(nn.Module):
             nn.Sigmoid()
         )
         
-        # Multi-scale fusion with improved color preservation
+        # Multi-scale fusion
         self.multi_scale_fusion = nn.Sequential(
             nn.Conv2d(8 * 3 + 1, 64, kernel_size=3, padding=1),  # +1 for attention
             nn.ReLU(inplace=True),
@@ -415,30 +394,17 @@ class AttentionGuidedExtractionNetwork(nn.Module):
             nn.Conv2d(32, 16, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.Conv2d(16, 3 * num_secret_images, kernel_size=3, padding=1),
-            # Remove Tanh to avoid color compression
-        )
-        
-        # Color-preserving secret reconstruction
+        )        
         self.secret_reconstruction = nn.Sequential(
             nn.Conv2d(3 * num_secret_images, 32, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.Conv2d(32, 16, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
-            # Color enhancement layers
+            nn.ReLU(inplace=True),           
             nn.Conv2d(16, 8, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.Conv2d(8, 3 * num_secret_images, kernel_size=1),
             nn.Sigmoid()
-        )
-        
-        # Color correction layer for Strategy 2
-        self.color_correction = nn.Sequential(
-            nn.Conv2d(3 * num_secret_images, 16, kernel_size=1),
-            nn.ReLU(inplace=True),
-            nn.Conv2d(16, 3 * num_secret_images, kernel_size=1),
-            nn.Sigmoid()
-        )
-        
+        )        
         # Recursive permutation for decryption
         if use_encryption:
             self.recursive_permutation = RecursivePermutation()
@@ -489,7 +455,6 @@ class AttentionGuidedExtractionNetwork(nn.Module):
             return extracted_secrets
         else:
             return torch.split(extracted_secrets, 3, dim=1)
-
 
 class DynamicTRPStegModel(nn.Module):
     """
@@ -592,7 +557,6 @@ class DynamicTRPStegModel(nn.Module):
         else:
             raise ValueError(f"Unknown mode: {mode}")
 
-
 class DynamicTRPStegLoss(nn.Module):
     """Enhanced loss function for Dynamic TRPSteg with improved extraction training."""
     
@@ -629,38 +593,6 @@ class DynamicTRPStegLoss(nn.Module):
         grad_loss_y = self.l1_loss(pred_grad_y, target_grad_y)
         
         return grad_loss_x + grad_loss_y
-
-    def color_fidelity_loss(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """Calculate color-specific loss to preserve color information."""
-        # Color channel-wise loss
-        channel_loss = 0
-        for c in range(3):  # RGB channels
-            channel_loss += self.mse_loss(pred[:, c:c+1], target[:, c:c+1])
-        
-        # Color histogram loss (simplified)
-        pred_mean = torch.mean(pred, dim=[2, 3], keepdim=True)
-        target_mean = torch.mean(target, dim=[2, 3], keepdim=True)
-        color_mean_loss = self.mse_loss(pred_mean, target_mean)
-        
-        # Color variance loss
-        pred_var = torch.var(pred, dim=[2, 3], keepdim=True)
-        target_var = torch.var(target, dim=[2, 3], keepdim=True)
-        color_var_loss = self.mse_loss(pred_var, target_var)
-        
-        return channel_loss + 0.5 * color_mean_loss + 0.3 * color_var_loss
-    
-    def saturation_loss(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """Calculate saturation loss to preserve color saturation."""
-        # Convert to HSV-like representation (simplified)
-        pred_max = torch.max(pred, dim=1, keepdim=True)[0]
-        pred_min = torch.min(pred, dim=1, keepdim=True)[0]
-        pred_sat = (pred_max - pred_min) / (pred_max + 1e-8)
-        
-        target_max = torch.max(target, dim=1, keepdim=True)[0]
-        target_min = torch.min(target, dim=1, keepdim=True)[0]
-        target_sat = (target_max - target_min) / (target_max + 1e-8)
-        
-        return self.mse_loss(pred_sat, target_sat)    
     
     def forward(self, cover_image: torch.Tensor, results: Dict, secret_images):
         """
@@ -701,21 +633,15 @@ class DynamicTRPStegLoss(nn.Module):
             mse_loss_s1 = self.mse_loss(secret_concat, extracted_concat)
             l1_loss_s1 = self.l1_loss(secret_concat, extracted_concat)
             perceptual_loss_s1 = self.perceptual_loss(extracted_concat, secret_concat)
-            color_fidelity_loss_s1 = self.color_fidelity_loss(extracted_concat, secret_concat)
-            saturation_loss_s1 = self.saturation_loss(extracted_concat, secret_concat)
             
-            # Combined extraction loss for strategy 1 with color preservation
+            # Combined extraction loss for strategy 1
             extraction_loss_s1 = (mse_loss_s1 + 0.5 * l1_loss_s1 + 
-                                 self.perceptual_weight * perceptual_loss_s1 +
-                                 0.2 * color_fidelity_loss_s1 +
-                                 0.1 * saturation_loss_s1)
+                                 self.perceptual_weight * perceptual_loss_s1)
             
             losses['extraction_loss_s1'] = extraction_loss_s1
             losses['mse_loss_s1'] = mse_loss_s1
             losses['l1_loss_s1'] = l1_loss_s1
             losses['perceptual_loss_s1'] = perceptual_loss_s1
-            losses['color_fidelity_loss_s1'] = color_fidelity_loss_s1
-            losses['saturation_loss_s1'] = saturation_loss_s1
             
             total_extraction_loss += extraction_loss_s1 * self.strategy_weight
             strategy_count += 1
@@ -787,7 +713,6 @@ class DynamicTRPStegLoss(nn.Module):
         
         return total_loss, losses
 
-
 def create_dynamic_trpsteg_model(config: Dict[str, Any]) -> DynamicTRPStegModel:
     """Factory function to create Dynamic TRPSteg model variants."""
     model_type = config.get('model_type', 'DynamicTRPSteg_H1')
@@ -821,7 +746,6 @@ def create_dynamic_trpsteg_model(config: Dict[str, Any]) -> DynamicTRPStegModel:
         )
     else:
         raise ValueError(f"Unknown model type: {model_type}")
-
 
 def test_dynamic_trpsteg_model():
     """Test function for Dynamic TRPSteg model."""
@@ -877,7 +801,6 @@ def test_dynamic_trpsteg_model():
     print("✓ Dynamic TRPSteg Model test passed!")
     
     return model, results, loss_dict
-
 
 if __name__ == "__main__":
     test_dynamic_trpsteg_model()
