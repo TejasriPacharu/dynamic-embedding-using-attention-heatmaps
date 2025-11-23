@@ -212,34 +212,39 @@ class DynamicHidingNetwork(nn.Module):
         # Combine fusion outputs with embedding mask
         combined_features = torch.cat(fusion_outputs + [embedding_mask_resized], dim=1)
         
-        # Dynamic embedding fusion
-        embedding_residual = self.dynamic_fusion(combined_features)
+        # Dynamic embedding with mask guidance
+        embedded_features = self.dynamic_fusion(combined_features)
         
-        # Upsample embedding residual to image size if needed
-        if embedding_residual.shape[-2:] != (self.img_size, self.img_size):
-            embedding_residual = F.interpolate(
-                embedding_residual, size=(self.img_size, self.img_size), 
+        # Upsample embedding features to image size if needed
+        if embedded_features.shape[-2:] != (self.img_size, self.img_size):
+            embedded_features = F.interpolate(
+                embedded_features, size=(self.img_size, self.img_size), 
                 mode='bilinear', align_corners=False
             )
         
-        # Apply mask-guided embedding using original full-resolution mask
-        masked_residual = embedding_residual * embedding_mask
-            
-        # Generate initial container
-        initial_container = cover_image + masked_residual
-        initial_container = torch.clamp(initial_container, 0, 1)
+        # Apply mask weighting (high mask value → more embedding)
+        masked_embedding = embedded_features * embedding_mask
         
-        # Final refinement
+        # Generate initial container through patch unembedding
+        initial_container = self.patch_unembed(features)
+        
+        # Final refinement with residual connection
         refinement_input = torch.cat([cover_image, initial_container], dim=1)
-        container_image = self.refinement(refinement_input)
+        refined_container = self.refinement(refinement_input)
+        
+        # Add masked embedding to create final container
+        container_image = refined_container + masked_embedding
+        
+        # Ensure output is in valid range
+        container_image = torch.clamp(container_image, 0, 1)
         
         return container_image, attention_heatmap, embedding_mask
 
 
 class SharedAttentionExtractionNetwork(nn.Module):
     """
-    Strategy 1: Shared Attention Module for Extraction.
-    Uses the same attention mechanism as hiding network.
+    Strategy 1: Improved Shared Attention Module for Extraction.
+    Extracts secrets by learning residual differences with proper attention guidance.
     """
     
     def __init__(self, img_size: int = 144, embed_dim: int = 48, num_secret_images: int = 1,
@@ -251,7 +256,7 @@ class SharedAttentionExtractionNetwork(nn.Module):
         self.num_secret_images = num_secret_images
         self.use_encryption = use_encryption
         
-        # Swin Transformer encoder for container analysis
+        # Container analysis encoder (same architecture as hiding network)
         self.swin_encoder = SwinTransformerEncoderWithAttention(
             img_size=img_size, patch_size=4, in_chans=3,
             embed_dim=embed_dim, depths=depths, num_heads=num_heads,
@@ -264,32 +269,33 @@ class SharedAttentionExtractionNetwork(nn.Module):
             embed_dim=embed_dim, num_heads=num_heads[0]
         )
         
-        # Extraction layers with attention guidance
-        self.extraction_layers = nn.ModuleList([
-            nn.Sequential(
-                nn.Conv2d(embed_dim, embed_dim//2, kernel_size=3, padding=1),
-                nn.ReLU(inplace=True),
-                nn.Conv2d(embed_dim//2, embed_dim//4, kernel_size=3, padding=1),
-                nn.ReLU(inplace=True)
-            ) for _ in range(2)
-        ])
-        
-        # Dynamic extraction fusion
-        self.dynamic_extraction = nn.Sequential(
-            nn.Conv2d(embed_dim//4 * 2 + 1, embed_dim//2, kernel_size=3, padding=1),  # +1 for mask
+        # Residual extraction network - learns to extract embedded differences
+        self.residual_extractor = nn.Sequential(
+            # Initial feature extraction
+            nn.Conv2d(3, 32, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
-            nn.Conv2d(embed_dim//2, embed_dim//4, kernel_size=3, padding=1),
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
-            nn.Conv2d(embed_dim//4, 3 * num_secret_images, kernel_size=1),
-            nn.Sigmoid()
+            
+            # Attention-guided processing
+            nn.Conv2d(64, 32, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(32, 16, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
         )
         
-        # Recursive permutation for decryption
-        if use_encryption:
-            self.recursive_permutation = RecursivePermutation()
+        # Attention-guided refinement
+        self.attention_guided_refinement = nn.Sequential(
+            nn.Conv2d(16 + 1, 32, kernel_size=3, padding=1),  # +1 for attention mask
+            nn.ReLU(inplace=True),
+            nn.Conv2d(32, 16, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(16, 3 * num_secret_images, kernel_size=3, padding=1),
+            nn.Tanh()  # Use Tanh for better gradient flow
+        )
         
-        # Final secret reconstruction
-        self.secret_reconstruction = nn.Sequential(
+        # Final reconstruction with residual connection
+        self.final_reconstruction = nn.Sequential(
             nn.Conv2d(3 * num_secret_images, 32, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.Conv2d(32, 16, kernel_size=3, padding=1),
@@ -297,15 +303,19 @@ class SharedAttentionExtractionNetwork(nn.Module):
             nn.Conv2d(16, 3 * num_secret_images, kernel_size=1),
             nn.Sigmoid()
         )
+        
+        # Recursive permutation for decryption
+        if use_encryption:
+            self.recursive_permutation = RecursivePermutation()
     
     def forward(self, container_image: torch.Tensor):
-        """Extract secrets using shared attention mechanism."""
+        """Extract secrets using improved residual learning approach."""
         B = container_image.shape[0]
         
         # Extract features and attention weights from container
         features, attention_weights = self.swin_encoder(container_image)
         
-        # Generate same attention heatmap and extraction mask as hiding
+        # Generate attention heatmap and extraction mask (same as hiding)
         attention_heatmap, extraction_mask = self.attention_extractor(
             attention_weights, mask_type='inverse'
         )
@@ -318,84 +328,40 @@ class SharedAttentionExtractionNetwork(nn.Module):
                 repeat_factor = (B + extraction_mask.shape[0] - 1) // extraction_mask.shape[0]
                 extraction_mask = extraction_mask.repeat(repeat_factor, 1, 1, 1)[:B]
         
-        # Convert features to spatial format
-        patch_resolution = self.img_size // 4
-        features_spatial = features.transpose(1, 2).view(
-            B, self.embed_dim, patch_resolution, patch_resolution
-        )
+        # Extract residual features from container image
+        residual_features = self.residual_extractor(container_image)
         
-        # Upsample features
-        features_upsampled = F.interpolate(
-            features_spatial, size=(self.img_size, self.img_size), 
-            mode='bilinear', align_corners=False
-        )
-        
-        # Apply extraction layers
-        extraction_outputs = []
-        for extraction_layer in self.extraction_layers:
-            extraction_out = extraction_layer(features_upsampled)
-            extraction_outputs.append(extraction_out)
-        
-        # Ensure all tensors have the same batch dimension before concatenation
-        for i, tensor in enumerate(extraction_outputs):
-            if tensor.shape[0] != B:
-                if tensor.shape[0] > B:
-                    extraction_outputs[i] = tensor[:B]
-                else:
-                    repeat_factor = (B + tensor.shape[0] - 1) // tensor.shape[0]
-                    extraction_outputs[i] = tensor.repeat(repeat_factor, 1, 1, 1)[:B]
-        
-        if extraction_mask.shape[0] != B:
-            if extraction_mask.shape[0] > B:
-                extraction_mask = extraction_mask[:B]
-            else:
-                repeat_factor = (B + extraction_mask.shape[0] - 1) // extraction_mask.shape[0]
-                extraction_mask = extraction_mask.repeat(repeat_factor, 1, 1, 1)[:B]
-        
-        # Ensure extraction mask has the same spatial dimensions as extraction outputs
-        target_size = extraction_outputs[0].shape[-2:]
-        if extraction_mask.shape[-2:] != target_size:
+        # Ensure extraction mask matches residual features size
+        if extraction_mask.shape[-2:] != residual_features.shape[-2:]:
             extraction_mask = F.interpolate(
-                extraction_mask, size=target_size, 
+                extraction_mask, size=residual_features.shape[-2:], 
                 mode='bilinear', align_corners=False
             )
         
-        # Combine with extraction mask
-        combined_features = torch.cat(extraction_outputs + [extraction_mask], dim=1)
+        # Combine residual features with attention guidance
+        guided_features = torch.cat([residual_features, extraction_mask], dim=1)
         
-        # Dynamic extraction with mask guidance
-        extracted_features = self.dynamic_extraction(combined_features)
+        # Apply attention-guided refinement
+        refined_output = self.attention_guided_refinement(guided_features)
         
-        # Apply inverse mask weighting (high embedding → high extraction focus)
-        masked_extraction = extracted_features * extraction_mask
-        
-        # Final secret reconstruction
-        reconstructed_secrets = self.secret_reconstruction(masked_extraction)
-        
-        # Split into individual secrets
-        if self.num_secret_images == 1:
-            secret_output = reconstructed_secrets
-        else:
-            secret_output = torch.split(reconstructed_secrets, 3, dim=1)
+        # Final reconstruction with residual connection
+        extracted_secrets = self.final_reconstruction(refined_output)
         
         # Apply decryption if enabled
         if self.use_encryption and hasattr(self, 'recursive_permutation'):
-            if isinstance(secret_output, tuple):
-                decrypted_secrets = []
-                for secret in secret_output:
-                    decrypted = self.recursive_permutation.decrypt_batch(secret)
-                    decrypted_secrets.append(decrypted)
-                secret_output = decrypted_secrets
-            else:
-                secret_output = self.recursive_permutation.decrypt_batch(secret_output)
+            extracted_secrets = self.recursive_permutation.decrypt_batch(extracted_secrets)
         
-        return secret_output
+        # Split into individual secrets if multiple
+        if self.num_secret_images == 1:
+            return extracted_secrets
+        else:
+            return torch.split(extracted_secrets, 3, dim=1)
 
 
 class AttentionGuidedExtractionNetwork(nn.Module):
     """
-    Strategy 2: Attention-Guided Feature Processing for Extraction.
-    Uses attention to guide feature extraction process.
+    Strategy 2: Improved Attention-Guided Multi-Scale Extraction.
+    Uses multi-scale processing with proper residual learning.
     """
     
     def __init__(self, img_size: int = 144, embed_dim: int = 48, num_secret_images: int = 1,
@@ -407,14 +373,45 @@ class AttentionGuidedExtractionNetwork(nn.Module):
         self.num_secret_images = num_secret_images
         self.use_encryption = use_encryption
         
-        # Container analysis network
+        # Container analysis network (same as hiding network)
         self.container_encoder = SwinTransformerEncoderWithAttention(
             img_size=img_size, patch_size=4, in_chans=3,
             embed_dim=embed_dim, depths=depths, num_heads=num_heads,
             window_size=window_size, mlp_ratio=2., drop_path_rate=0.1
         )
         
-        # Attention-guided feature processor
+        # Multi-scale residual extraction branches
+        self.extraction_branches = nn.ModuleList([
+            # Fine-scale branch (3x3 kernels)
+            nn.Sequential(
+                nn.Conv2d(3, 32, kernel_size=3, padding=1),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(32, 16, kernel_size=3, padding=1),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(16, 8, kernel_size=3, padding=1),
+                nn.ReLU(inplace=True)
+            ),
+            # Medium-scale branch (5x5 kernels)
+            nn.Sequential(
+                nn.Conv2d(3, 32, kernel_size=5, padding=2),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(32, 16, kernel_size=5, padding=2),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(16, 8, kernel_size=3, padding=1),
+                nn.ReLU(inplace=True)
+            ),
+            # Coarse-scale branch (7x7 kernels)
+            nn.Sequential(
+                nn.Conv2d(3, 32, kernel_size=7, padding=3),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(32, 16, kernel_size=5, padding=2),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(16, 8, kernel_size=3, padding=1),
+                nn.ReLU(inplace=True)
+            )
+        ])
+        
+        # Attention guidance processor
         self.attention_processor = nn.Sequential(
             nn.Conv2d(embed_dim, embed_dim//2, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
@@ -424,31 +421,21 @@ class AttentionGuidedExtractionNetwork(nn.Module):
             nn.Sigmoid()
         )
         
-        # Multi-scale extraction layers
-        self.extraction_branches = nn.ModuleList([
-            nn.Sequential(
-                nn.Conv2d(3, 16, kernel_size=3, padding=1),
-                nn.ReLU(inplace=True),
-                nn.Conv2d(16, 8, kernel_size=3, padding=1),
-                nn.ReLU(inplace=True)
-            ),
-            nn.Sequential(
-                nn.Conv2d(3, 16, kernel_size=5, padding=2),
-                nn.ReLU(inplace=True),
-                nn.Conv2d(16, 8, kernel_size=5, padding=2),
-                nn.ReLU(inplace=True)
-            ),
-            nn.Sequential(
-                nn.Conv2d(3, 16, kernel_size=7, padding=3),
-                nn.ReLU(inplace=True),
-                nn.Conv2d(16, 8, kernel_size=7, padding=3),
-                nn.ReLU(inplace=True)
-            )
-        ])
+        # Multi-scale fusion with attention
+        self.multi_scale_fusion = nn.Sequential(
+            nn.Conv2d(8 * 3 + 1, 64, kernel_size=3, padding=1),  # +1 for attention
+            nn.ReLU(inplace=True),
+            nn.Conv2d(64, 32, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(32, 16, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(16, 3 * num_secret_images, kernel_size=3, padding=1),
+            nn.Tanh()  # Use Tanh for better gradient flow
+        )
         
-        # Attention-guided fusion
-        self.attention_fusion = nn.Sequential(
-            nn.Conv2d(8 * 3 + 1, 32, kernel_size=3, padding=1),  # +1 for attention
+        # Final secret reconstruction
+        self.secret_reconstruction = nn.Sequential(
+            nn.Conv2d(3 * num_secret_images, 32, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.Conv2d(32, 16, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
@@ -461,7 +448,7 @@ class AttentionGuidedExtractionNetwork(nn.Module):
             self.recursive_permutation = RecursivePermutation()
     
     def forward(self, container_image: torch.Tensor):
-        """Extract secrets using attention-guided processing."""
+        """Extract secrets using improved multi-scale attention-guided approach."""
         B = container_image.shape[0]
         
         # Analyze container with Swin Transformer
@@ -480,38 +467,32 @@ class AttentionGuidedExtractionNetwork(nn.Module):
         )
         attention_guidance = self.attention_processor(features_upsampled)
         
-        # Multi-scale extraction
+        # Multi-scale extraction with residual learning
         branch_outputs = []
         for branch in self.extraction_branches:
             branch_out = branch(container_image)
-            # Apply attention weighting
+            # Apply attention weighting to focus on embedded regions
             weighted_out = branch_out * attention_guidance
             branch_outputs.append(weighted_out)
         
-        # Combine all branches with attention
+        # Combine all branches with attention guidance
         combined_features = torch.cat(branch_outputs + [attention_guidance], dim=1)
         
-        # Final extraction with attention fusion
-        extracted_secrets = self.attention_fusion(combined_features)
+        # Multi-scale fusion
+        fused_output = self.multi_scale_fusion(combined_features)
         
-        # Split into individual secrets
-        if self.num_secret_images == 1:
-            secret_output = extracted_secrets
-        else:
-            secret_output = torch.split(extracted_secrets, 3, dim=1)
+        # Final secret reconstruction
+        extracted_secrets = self.secret_reconstruction(fused_output)
         
         # Apply decryption if enabled
         if self.use_encryption and hasattr(self, 'recursive_permutation'):
-            if isinstance(secret_output, tuple):
-                decrypted_secrets = []
-                for secret in secret_output:
-                    decrypted = self.recursive_permutation.decrypt_batch(secret)
-                    decrypted_secrets.append(decrypted)
-                secret_output = decrypted_secrets
-            else:
-                secret_output = self.recursive_permutation.decrypt_batch(secret_output)
+            extracted_secrets = self.recursive_permutation.decrypt_batch(extracted_secrets)
         
-        return secret_output
+        # Split into individual secrets if multiple
+        if self.num_secret_images == 1:
+            return extracted_secrets
+        else:
+            return torch.split(extracted_secrets, 3, dim=1)
 
 
 class DynamicTRPStegModel(nn.Module):
@@ -617,18 +598,45 @@ class DynamicTRPStegModel(nn.Module):
 
 
 class DynamicTRPStegLoss(nn.Module):
-    """Enhanced loss function for Dynamic TRPSteg with both strategies."""
+    """Enhanced loss function for Dynamic TRPSteg with improved extraction training."""
     
-    def __init__(self, beta: float = 1.0, gamma: float = 0.5, strategy_weight: float = 0.5):
+    def __init__(self, beta: float = 2.0, gamma: float = 0.5, strategy_weight: float = 0.5, 
+                 perceptual_weight: float = 0.1):
         super().__init__()
-        self.beta = beta
+        self.beta = beta  # Increased weight for extraction loss
         self.gamma = gamma  # Weight for attention consistency
         self.strategy_weight = strategy_weight  # Weight between strategies
+        self.perceptual_weight = perceptual_weight  # Weight for perceptual loss
+        
+        # Loss functions
         self.mse_loss = nn.MSELoss()
+        self.l1_loss = nn.L1Loss()
+        self.huber_loss = nn.SmoothL1Loss()
+    
+    def perceptual_loss(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """Calculate perceptual loss using gradient differences."""
+        # Calculate gradients in x and y directions
+        def gradient_x(img):
+            return img[:, :, :, :-1] - img[:, :, :, 1:]
+        
+        def gradient_y(img):
+            return img[:, :, :-1, :] - img[:, :, 1:, :]
+        
+        # Compute gradients
+        pred_grad_x = gradient_x(pred)
+        pred_grad_y = gradient_y(pred)
+        target_grad_x = gradient_x(target)
+        target_grad_y = gradient_y(target)
+        
+        # Perceptual loss based on gradient differences
+        grad_loss_x = self.l1_loss(pred_grad_x, target_grad_x)
+        grad_loss_y = self.l1_loss(pred_grad_y, target_grad_y)
+        
+        return grad_loss_x + grad_loss_y
     
     def forward(self, cover_image: torch.Tensor, results: Dict, secret_images):
         """
-        Calculate comprehensive loss for dynamic embedding.
+        Calculate comprehensive loss for dynamic embedding with improved extraction training.
         
         Args:
             cover_image: Original cover image
@@ -637,56 +645,70 @@ class DynamicTRPStegLoss(nn.Module):
         """
         losses = {}
         
-        # Hiding loss (cover vs container)
+        # Hiding loss (cover vs container) - use Huber loss for robustness
         container_image = results['container_image']
-        hiding_loss = self.mse_loss(cover_image, container_image)
+        hiding_loss = self.huber_loss(cover_image, container_image)
         losses['hiding_loss'] = hiding_loss
         
-        # Extraction losses for both strategies
+        # Prepare secret images for comparison
+        if isinstance(secret_images, list):
+            secret_concat = torch.cat(secret_images, dim=1)
+        else:
+            secret_concat = secret_images
+        
+        # Extraction losses for both strategies with multiple loss components
         total_extraction_loss = 0
         strategy_count = 0
         
+        # Strategy 1 loss
         if 'extracted_strategy1' in results:
             extracted_s1 = results['extracted_strategy1']
-            if isinstance(secret_images, list) and isinstance(extracted_s1, list):
-                extraction_loss_s1 = sum(self.mse_loss(s, e) for s, e in zip(secret_images, extracted_s1)) / len(secret_images)
-            elif not isinstance(secret_images, list) and not isinstance(extracted_s1, list):
-                extraction_loss_s1 = self.mse_loss(secret_images, extracted_s1)
+            
+            if isinstance(extracted_s1, tuple) or isinstance(extracted_s1, list):
+                extracted_concat = torch.cat(extracted_s1, dim=1)
             else:
-                # Handle mismatch
-                if isinstance(secret_images, list):
-                    secret_concat = torch.cat(secret_images, dim=1)
-                else:
-                    secret_concat = secret_images
-                if isinstance(extracted_s1, list):
-                    extracted_concat = torch.cat(extracted_s1, dim=1)
-                else:
-                    extracted_concat = extracted_s1
-                extraction_loss_s1 = self.mse_loss(secret_concat, extracted_concat)
+                extracted_concat = extracted_s1
+            
+            # Multiple loss components for better training
+            mse_loss_s1 = self.mse_loss(secret_concat, extracted_concat)
+            l1_loss_s1 = self.l1_loss(secret_concat, extracted_concat)
+            perceptual_loss_s1 = self.perceptual_loss(extracted_concat, secret_concat)
+            
+            # Combined extraction loss for strategy 1
+            extraction_loss_s1 = (mse_loss_s1 + 0.5 * l1_loss_s1 + 
+                                 self.perceptual_weight * perceptual_loss_s1)
             
             losses['extraction_loss_s1'] = extraction_loss_s1
+            losses['mse_loss_s1'] = mse_loss_s1
+            losses['l1_loss_s1'] = l1_loss_s1
+            losses['perceptual_loss_s1'] = perceptual_loss_s1
+            
             total_extraction_loss += extraction_loss_s1 * self.strategy_weight
             strategy_count += 1
         
+        # Strategy 2 loss
         if 'extracted_strategy2' in results:
             extracted_s2 = results['extracted_strategy2']
-            if isinstance(secret_images, list) and isinstance(extracted_s2, list):
-                extraction_loss_s2 = sum(self.mse_loss(s, e) for s, e in zip(secret_images, extracted_s2)) / len(secret_images)
-            elif not isinstance(secret_images, list) and not isinstance(extracted_s2, list):
-                extraction_loss_s2 = self.mse_loss(secret_images, extracted_s2)
+            
+            if isinstance(extracted_s2, tuple) or isinstance(extracted_s2, list):
+                extracted_concat = torch.cat(extracted_s2, dim=1)
             else:
-                # Handle mismatch
-                if isinstance(secret_images, list):
-                    secret_concat = torch.cat(secret_images, dim=1)
-                else:
-                    secret_concat = secret_images
-                if isinstance(extracted_s2, list):
-                    extracted_concat = torch.cat(extracted_s2, dim=1)
-                else:
-                    extracted_concat = extracted_s2
-                extraction_loss_s2 = self.mse_loss(secret_concat, extracted_concat)
+                extracted_concat = extracted_s2
+            
+            # Multiple loss components for better training
+            mse_loss_s2 = self.mse_loss(secret_concat, extracted_concat)
+            l1_loss_s2 = self.l1_loss(secret_concat, extracted_concat)
+            perceptual_loss_s2 = self.perceptual_loss(extracted_concat, secret_concat)
+            
+            # Combined extraction loss for strategy 2
+            extraction_loss_s2 = (mse_loss_s2 + 0.5 * l1_loss_s2 + 
+                                 self.perceptual_weight * perceptual_loss_s2)
             
             losses['extraction_loss_s2'] = extraction_loss_s2
+            losses['mse_loss_s2'] = mse_loss_s2
+            losses['l1_loss_s2'] = l1_loss_s2
+            losses['perceptual_loss_s2'] = perceptual_loss_s2
+            
             total_extraction_loss += extraction_loss_s2 * (1 - self.strategy_weight)
             strategy_count += 1
         
@@ -695,8 +717,27 @@ class DynamicTRPStegLoss(nn.Module):
         
         losses['total_extraction_loss'] = total_extraction_loss
         
-        # Total loss
-        total_loss = hiding_loss + self.beta * total_extraction_loss
+        # Attention consistency loss (optional)
+        attention_consistency_loss = 0
+        if 'attention_heatmap' in results and 'embedding_mask' in results:
+            attention_heatmap = results['attention_heatmap']
+            embedding_mask = results['embedding_mask']
+            
+            # Ensure same size for consistency loss
+            if attention_heatmap.shape != embedding_mask.shape:
+                attention_heatmap = F.interpolate(
+                    attention_heatmap, size=embedding_mask.shape[-2:], 
+                    mode='bilinear', align_corners=False
+                )
+            
+            attention_consistency_loss = self.mse_loss(attention_heatmap, embedding_mask)
+            losses['attention_consistency_loss'] = attention_consistency_loss
+        
+        # Total loss with improved weighting
+        total_loss = (hiding_loss + 
+                     self.beta * total_extraction_loss + 
+                     self.gamma * attention_consistency_loss)
+        
         losses['total_loss'] = total_loss
         
         return total_loss, losses
