@@ -477,11 +477,8 @@ class AttentionGuidedExtractionNetwork(nn.Module):
         # Multi-scale fusion
         fused_output = self.multi_scale_fusion(combined_features)
         
-        # Color-preserving secret reconstruction
+        # Final secret reconstruction
         extracted_secrets = self.secret_reconstruction(fused_output)
-        
-        # Color correction for Strategy 2
-        extracted_secrets = self.color_correction(extracted_secrets)
         
         # Apply decryption if enabled
         if self.use_encryption and hasattr(self, 'recursive_permutation'):
@@ -736,21 +733,15 @@ class DynamicTRPStegLoss(nn.Module):
             mse_loss_s2 = self.mse_loss(secret_concat, extracted_concat)
             l1_loss_s2 = self.l1_loss(secret_concat, extracted_concat)
             perceptual_loss_s2 = self.perceptual_loss(extracted_concat, secret_concat)
-            color_fidelity_loss_s2 = self.color_fidelity_loss(extracted_concat, secret_concat)
-            saturation_loss_s2 = self.saturation_loss(extracted_concat, secret_concat)
             
-            # Combined extraction loss for strategy 2 with color preservation
+            # Combined extraction loss for strategy 2
             extraction_loss_s2 = (mse_loss_s2 + 0.5 * l1_loss_s2 + 
-                                 self.perceptual_weight * perceptual_loss_s2 +
-                                 0.2 * color_fidelity_loss_s2 +
-                                 0.1 * saturation_loss_s2)
+                                 self.perceptual_weight * perceptual_loss_s2)
             
             losses['extraction_loss_s2'] = extraction_loss_s2
             losses['mse_loss_s2'] = mse_loss_s2
             losses['l1_loss_s2'] = l1_loss_s2
             losses['perceptual_loss_s2'] = perceptual_loss_s2
-            losses['color_fidelity_loss_s2'] = color_fidelity_loss_s2
-            losses['saturation_loss_s2'] = saturation_loss_s2
             
             total_extraction_loss += extraction_loss_s2 * (1 - self.strategy_weight)
             strategy_count += 1
