@@ -122,11 +122,6 @@ class DynamicHidingNetwork(nn.Module):
         
         # Extract features and attention weights
         features, attention_weights = self.swin_encoder(combined_input)
-        print(f"Features shape: {features.shape}")
-        print(f"Number of attention weight tensors: {len(attention_weights)}")
-        for i, attn in enumerate(attention_weights):
-            if attn is not None:
-                print(f"  attention_weights[{i}] shape: {attn.shape}")
         
         # Generate attention heatmap and embedding mask
         attention_heatmap, embedding_mask = self.attention_extractor(
@@ -140,21 +135,6 @@ class DynamicHidingNetwork(nn.Module):
             else:
                 repeat_factor = (B + embedding_mask.shape[0] - 1) // embedding_mask.shape[0]
                 embedding_mask = embedding_mask.repeat(repeat_factor, 1, 1, 1)[:B]
-        print(f"Generated attention_heatmap shape: {attention_heatmap.shape}")
-        print(f"Generated embedding_mask shape: {embedding_mask.shape}")
-        
-        # Fix embedding mask batch dimension if needed
-        if embedding_mask.shape[0] != B:
-            print(f"WARNING: Embedding mask batch dimension mismatch. Expected {B}, got {embedding_mask.shape[0]}")
-            if embedding_mask.shape[0] > B:
-                # Take the first B samples
-                embedding_mask = embedding_mask[:B]
-                print(f"Corrected embedding mask shape: {embedding_mask.shape}")
-            else:
-                # Repeat the mask to match batch size
-                repeat_factor = (B + embedding_mask.shape[0] - 1) // embedding_mask.shape[0]
-                embedding_mask = embedding_mask.repeat(repeat_factor, 1, 1, 1)[:B]
-                print(f"Corrected embedding mask shape: {embedding_mask.shape}")
         
         # Convert features back to spatial format
         patch_resolution = self.img_size // 4
@@ -172,26 +152,18 @@ class DynamicHidingNetwork(nn.Module):
         fusion_outputs = []
         for i, fusion_layer in enumerate(self.fusion_layers):
             fusion_out = fusion_layer(features_upsampled)
-            print(f"Fusion layer {i} output shape: {fusion_out.shape}")
             fusion_outputs.append(fusion_out)
         
-        print(f"Embedding mask shape: {embedding_mask.shape}")
-        
         # Ensure embedding mask has the same spatial dimensions as fusion outputs
-        # Resize embedding mask to match fusion output dimensions if needed
         target_size = fusion_outputs[0].shape[-2:]  # Get H, W from first fusion output
-        print(f"Target size for resizing: {target_size}")
         
         if embedding_mask.shape[-2:] != target_size:
-            print(f"Resizing embedding mask from {embedding_mask.shape} to match target size {target_size}")
             embedding_mask_resized = F.interpolate(
                 embedding_mask, size=target_size, 
                 mode='bilinear', align_corners=False
             )
-            print(f"Resized embedding mask shape: {embedding_mask_resized.shape}")
         else:
             embedding_mask_resized = embedding_mask
-            print(f"No resizing needed, using original embedding mask shape: {embedding_mask_resized.shape}")
         
         # Ensure all tensors have the same batch dimension before concatenation
         for i, tensor in enumerate(fusion_outputs):
@@ -723,8 +695,19 @@ class DynamicTRPStegLoss(nn.Module):
             attention_heatmap = results['attention_heatmap']
             embedding_mask = results['embedding_mask']
             
-            # Ensure same size for consistency loss
-            if attention_heatmap.shape != embedding_mask.shape:
+            # Fix batch dimension mismatch first
+            B = embedding_mask.shape[0]  # Use embedding_mask batch size as reference
+            if attention_heatmap.shape[0] != B:
+                if attention_heatmap.shape[0] > B:
+                    # Take first B samples
+                    attention_heatmap = attention_heatmap[:B]
+                else:
+                    # Repeat to match batch size
+                    repeat_factor = (B + attention_heatmap.shape[0] - 1) // attention_heatmap.shape[0]
+                    attention_heatmap = attention_heatmap.repeat(repeat_factor, 1, 1, 1)[:B]
+            
+            # Ensure same spatial size for consistency loss
+            if attention_heatmap.shape[-2:] != embedding_mask.shape[-2:]:
                 attention_heatmap = F.interpolate(
                     attention_heatmap, size=embedding_mask.shape[-2:], 
                     mode='bilinear', align_corners=False
