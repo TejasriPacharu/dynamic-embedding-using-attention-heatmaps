@@ -1,9 +1,9 @@
 {
-  "model_type": "DynamicTRPSteg_H1",
+  "model_type": "DynamicTRPSteg_Enc",
   "img_size": 144,
   "embed_dim": 48,
   "num_secret_images": 1,
-  "use_encryption": false,
+  "use_encryption": true,
   "batch_size": 2,
   "learning_rate": 0.0001,
   "beta": 1.0,
